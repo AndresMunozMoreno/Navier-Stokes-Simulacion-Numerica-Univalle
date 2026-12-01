@@ -59,3 +59,46 @@ class Modelo:
         Y0[self.fijo] = self.val_vy[self.fijo]
         return np.concatenate([X0.ravel(), Y0.ravel()])
 
+    def F_J(self, v):
+        """Devuelve F(v) y J(v) (J en formato disperso CSR)."""
+        nx, ny, n = self.nx, self.ny, self.n
+        X = v[:n].reshape(nx, ny); Y = v[n:].reshape(nx, ny)
+        campos = (X, Y)
+        F = np.zeros(2 * n)
+        r, c_, d = [], [], []
+        get = lambda A, i, j: A[i, j] if (0 <= i < nx and 0 <= j < ny) else 0.0
+        for i in range(nx):
+            for j in range(ny):
+                for c in (0, 1):
+                    row = self.col(c, i, j)
+                    if self.fijo[i, j]:
+                        F[row] = v[row] - (self.val_vx if c == 0 else self.val_vy)[i, j]
+                        r.append(row); c_.append(row); d.append(1.0)
+                        continue
+                    A = campos[c]
+                    ux, uy = X[i, j], Y[i, j]
+                    xp, xm = get(A, i + 1, j), get(A, i - 1, j)
+                    yp, ym = get(A, i, j + 1), get(A, i, j - 1)
+                    F[row] = (4 * A[i, j] - (xp + xm + yp + ym)
+                              + 0.5 * ux * (xp - xm) + 0.5 * uy * (yp - ym))
+                    r += [row, row, row]
+                    c_ += [self.col(c, i, j), self.col(0, i, j), self.col(1, i, j)]
+                    d += [4.0, 0.5 * (xp - xm), 0.5 * (yp - ym)]   # se suman duplicados
+                    for di, dj, k in ((1, 0, -1 + 0.5 * ux), (-1, 0, -1 - 0.5 * ux),
+                                      (0, 1, -1 + 0.5 * uy), (0, -1, -1 - 0.5 * uy)):
+                        if 0 <= i + di < nx and 0 <= j + dj < ny:
+                            r.append(row); c_.append(self.col(c, i + di, j + dj)); d.append(k)
+        J = sp.coo_matrix((d, (r, c_)), shape=(2 * n, 2 * n)).tocsr()
+        return F, J
+
+
+# =====================================================================
+#  Resolutores del sistema lineal J H = b
+# =====================================================================
+def paso_inversa(J, F):
+    """Segundo avance: H = -J^{-1} F con la inversa explicita."""
+    return -np.linalg.inv(J) @ F
+
+def paso_solve(J, F):
+    """Tercer avance: se resuelve J H = -F (factorizacion LU, sin formar J^{-1})."""
+    return np.linalg.solve(J, -F)
