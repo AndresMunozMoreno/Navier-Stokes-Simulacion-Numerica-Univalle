@@ -102,3 +102,72 @@ def paso_inversa(J, F):
 def paso_solve(J, F):
     """Tercer avance: se resuelve J H = -F (factorizacion LU, sin formar J^{-1})."""
     return np.linalg.solve(J, -F)
+
+def gradiente_descendente(J, b, tol=1e-8, maxit=20000):
+    """Maximo descenso sobre phi(H) = 1/2 ||J H - b||^2 (ecuaciones normales), paso exacto."""
+    H = np.zeros_like(b); hist = []
+    nb = np.linalg.norm(b)
+    for k in range(maxit):
+        r = b - J @ H
+        rel = np.linalg.norm(r) / nb; hist.append(rel)
+        if rel < tol: return H, k, hist
+        g = J.T @ r                           # -grad phi
+        Jg = J @ g
+        H = H + (g @ g) / (Jg @ Jg) * g
+    return H, maxit, hist
+
+def gradiente_conjugado_cgnr(J, b, tol=1e-8, maxit=20000):
+    """Gradiente conjugado sobre J^T J H = J^T b (CGNR). J no es simetrica => CG directo no aplica."""
+    H = np.zeros_like(b); r = b.copy(); z = J.T @ r; p = z.copy()
+    zz = z @ z; nb = np.linalg.norm(b); hist = []
+    for k in range(maxit):
+        rel = np.linalg.norm(r) / nb; hist.append(rel)
+        if rel < tol: return H, k, hist
+        w = J @ p
+        a = zz / (w @ w)
+        H = H + a * p; r = r - a * w
+        z = J.T @ r; zz_new = z @ z
+        p = z + (zz_new / zz) * p; zz = zz_new
+    return H, maxit, hist
+
+def cg_directo(J, b, tol=1e-8, maxit=2000):
+    """CG clasico aplicado directamente a J (valido solo si J fuese simetrica definida positiva)."""
+    H = np.zeros_like(b); r = b.copy(); p = r.copy(); rr = r @ r; nb = np.linalg.norm(b); hist = []
+    for k in range(maxit):
+        rel = np.linalg.norm(r) / nb; hist.append(rel)
+        if rel < tol: return H, k, hist
+        Jp = J @ p; den = p @ Jp
+        if den <= 0 or not np.isfinite(den): return H, k, hist
+        a = rr / den
+        H = H + a * p; r = r - a * Jp
+        rr_new = r @ r; p = r + (rr_new / rr) * p; rr = rr_new
+    return H, maxit, hist
+
+
+# =====================================================================
+#  Newton-Raphson generico (el paso lo da la funcion 'paso')
+# =====================================================================
+def newton(m, paso, guardar=True, verbose=False, tol=TOL, max_it=MAX_IT):
+    v = m.v_inicial()
+    historia = [v.copy()]; errores = []; extra = []
+    for k in range(1, max_it + 1):
+        F, J = m.F_J(v)
+        out = paso(J, F)
+        H, info = out if isinstance(out, tuple) else (out, None)
+        v = v + H                                     # x^(k+1) = x^(k) + H^(k)
+        eF, eH = np.max(np.abs(F)), np.max(np.abs(H))
+        errores.append((k, eF, eH)); extra.append(info)
+        if guardar: historia.append(v.copy())
+        if verbose: print(f"{k:2d}  {eF:.4e}  {eH:.4e}")
+        if eH < tol: break
+    return v, historia, errores, extra
+
+
+def tiempo(f, rep=5):
+    """Mediana del tiempo de ejecucion de f() en segundos."""
+    ts = []
+    for _ in range(rep):
+        t = time.perf_counter(); f(); ts.append(time.perf_counter() - t)
+    return float(np.median(ts))
+
+
