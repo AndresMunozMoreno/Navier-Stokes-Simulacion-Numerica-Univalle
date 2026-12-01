@@ -171,3 +171,54 @@ def tiempo(f, rep=5):
     return float(np.median(ts))
 
 
+# =====================================================================
+#  1. Revision del avance anterior: Jacobiano e inversa
+# =====================================================================
+m = Modelo(50, 5)
+n, nx, ny = m.n, m.nx, m.ny
+N2 = 2 * n
+print(f"Malla {nx}x{ny} | nodos N = {n} | ecuaciones 2N = {N2} | Jacobiano {N2}x{N2}")
+
+v0vec = m.v_inicial()
+F0, J0 = m.F_J(v0vec)
+J0d = J0.toarray()
+
+# (a) Jacobiano analitico vs diferencias finitas centradas
+rng = np.random.default_rng(0)
+vtest = v0vec + 0.05 * rng.standard_normal(N2)          # punto cualquiera, no solo el inicial
+_, Jt = m.F_J(vtest); Jt = Jt.toarray()
+eps = 1e-6
+Jfd = np.zeros_like(Jt)
+for q in range(N2):
+    e = np.zeros(N2); e[q] = eps
+    Jfd[:, q] = (m.F_J(vtest + e)[0] - m.F_J(vtest - e)[0]) / (2 * eps)
+err_jac = np.max(np.abs(Jt - Jfd))
+err_jac_rel = np.linalg.norm(Jt - Jfd) / np.linalg.norm(Jt)
+print(f"\n[Revision] ||J_analitico - J_dif.finitas||_max = {err_jac:.2e} (relativo Frobenius {err_jac_rel:.2e})")
+
+# (b) inversa: calidad y numero de condicion
+Jinv = np.linalg.inv(J0d)
+err_inv = np.max(np.abs(J0d @ Jinv - np.eye(N2)))
+cond2 = np.linalg.cond(J0d)
+nnz = J0.nnz
+sim = np.linalg.norm(J0d - J0d.T) / np.linalg.norm(J0d)
+ev = np.linalg.eigvalsh((J0d + J0d.T) / 2)
+print(f"[Revision] ||J J^-1 - I||_max = {err_inv:.2e} | cond_2(J) = {cond2:.3e}")
+print(f"[Revision] nnz(J) = {nnz} de {N2*N2} ({100*nnz/N2**2:.2f}%) | nnz(J^-1) = {np.count_nonzero(np.abs(Jinv) > 1e-14)}")
+print(f"[Revision] asimetria ||J-J^T||/||J|| = {sim:.3f} | autovalor minimo de (J+J^T)/2 = {ev[0]:.3e}")
+
+# =====================================================================
+#  2. Newton: inversa explicita vs sistema lineal (malla 50x5)
+# =====================================================================
+print("\n--- Newton con inversa explicita (avance 2) ---")
+vA, histA, errA, _ = newton(m, lambda J, F: paso_inversa(J.toarray(), F), verbose=True)
+print("--- Newton resolviendo J H = -F (avance 3) ---")
+vB, histB, errB, _ = newton(m, lambda J, F: paso_solve(J.toarray(), F), verbose=True)
+print(f"Iteraciones: inversa = {len(errA)}, sistema lineal = {len(errB)}")
+dif_sol = np.max(np.abs(vA - vB))
+resF = np.max(np.abs(m.F_J(vB)[0]))
+print(f"max|v_inv - v_solve| = {dif_sol:.2e} | residuo final ||F||inf = {resF:.2e}")
+
+# diferencia paso a paso
+dif_it = [float(np.max(np.abs(histA[k] - histB[k]))) for k in range(len(histB))]
+
