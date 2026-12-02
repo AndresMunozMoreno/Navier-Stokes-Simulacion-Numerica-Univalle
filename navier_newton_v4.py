@@ -455,3 +455,95 @@ plt.axhline(1e-8, color="gray", ls=":", lw=1)
 plt.xlabel("Iteracion interna"); plt.ylabel(r"$\|JH+F\|/\|F\|$"); plt.grid(True, which="both", alpha=.3); plt.legend(fontsize=7)
 plt.tight_layout(); plt.savefig("fig3/iterativos.png", dpi=160); plt.close()
 
+# =====================================================================
+#  Salidas: CSV, figuras, JSON
+# =====================================================================
+campo = lambda vec: (vec[:n].reshape(nx, ny).T, vec[n:].reshape(nx, ny).T)
+VX = [campo(h)[0] for h in histB]; VY = [campo(h)[1] for h in histB]
+K = len(histB)
+
+with open("solucion_v3.csv", "w", newline="") as f:
+    w = csv.writer(f); w.writerow(["iteracion", "i", "j", "vx", "vy"])
+    for k in range(K):
+        for i in range(nx):
+            for j in range(ny):
+                w.writerow([k, i, j, f"{VX[k][j, i]:.10e}", f"{VY[k][j, i]:.10e}"])
+
+def mapas(Ms, titulo, cmap, lim, fname):
+    cols = 2; rows = int(np.ceil(K / cols))
+    fig, ax = plt.subplots(rows, cols, figsize=(11, 1.9 * rows + 0.3), squeeze=False)
+    for idx in range(rows * cols):
+        a = ax[idx // cols, idx % cols]
+        if idx >= K: a.axis("off"); continue
+        im = a.imshow(Ms[idx], origin="lower", cmap=cmap, aspect="auto",
+                      extent=[-0.5, m.Nx + 0.5, -0.5, m.Ny + 0.5], vmin=lim[0], vmax=lim[1])
+        a.set_title(f"{titulo} - iteracion {idx}" + (" (inicial)" if idx == 0 else ""), fontsize=9)
+        a.set_xlabel("i (direccion x)", fontsize=8); a.set_ylabel("j (direccion y)", fontsize=8)
+        a.tick_params(labelsize=7); plt.colorbar(im, ax=a, fraction=0.03, pad=0.02)
+    plt.tight_layout(); plt.savefig(fname, dpi=160); plt.close()
+
+lim_vy = np.abs(VY[0]).max()
+mapas(VX, "vx", "inferno", (0, V0), "fig3/vx_iteraciones.png")
+mapas(VY, "vy", "coolwarm", (-lim_vy, lim_vy), "fig3/vy_iteraciones.png")
+
+# error por iteracion (ambos metodos)
+it = [e[0] for e in errB]
+plt.figure(figsize=(6, 3.8))
+plt.semilogy(it, [e[1] for e in errB], "o-", label=r"$\|F(v_{k-1})\|_\infty$")
+plt.semilogy(it, [e[2] for e in errB], "s-", label=r"$\|H_k\|_\infty$")
+plt.axhline(TOL, color="gray", ls="--", lw=1, label="tolerancia")
+plt.xlabel("Iteracion k"); plt.ylabel("Error (norma infinito)")
+plt.grid(True, which="both", alpha=.3); plt.legend(); plt.xticks(it)
+plt.tight_layout(); plt.savefig("fig3/error.png", dpi=160); plt.close()
+
+# solucion final
+fig, ax = plt.subplots(2, 1, figsize=(10, 3.5))
+im = ax[0].imshow(VX[-1], origin="lower", cmap="inferno", aspect="auto", extent=[-0.5, m.Nx + 0.5, -0.5, m.Ny + 0.5])
+ax[0].set_title("vx - solucion final"); plt.colorbar(im, ax=ax[0], fraction=0.025, pad=0.02)
+im = ax[1].imshow(VY[-1], origin="lower", cmap="coolwarm", aspect="auto", extent=[-0.5, m.Nx + 0.5, -0.5, m.Ny + 0.5],
+                  vmin=-lim_vy, vmax=lim_vy)
+ax[1].set_title("vy - solucion final"); plt.colorbar(im, ax=ax[1], fraction=0.025, pad=0.02)
+for a in ax: a.set_xlabel("i (direccion x)"); a.set_ylabel("j (direccion y)")
+plt.tight_layout(); plt.savefig("fig3/final.png", dpi=160); plt.close()
+
+# costo: tiempo vs tamano
+dims = [e["dim"] for e in esc]
+plt.figure(figsize=(6, 3.8))
+plt.loglog(dims, [e["t_inv"] for e in esc], "o-", label="inversa explicita")
+plt.loglog(dims, [e["t_solve"] for e in esc], "s-", label="sistema lineal (LU densa)")
+plt.loglog(dims, [e["t_sparse"] for e in esc], "^-", label="sistema lineal (LU dispersa)")
+plt.xlabel("Dimension 2N del sistema"); plt.ylabel("Tiempo de un paso [s]")
+plt.grid(True, which="both", alpha=.3); plt.legend()
+plt.tight_layout(); plt.savefig("fig3/costo.png", dpi=160); plt.close()
+
+# convergencia de los metodos de gradiente
+plt.figure(figsize=(6, 3.8))
+plt.loglog(np.arange(1, len(hg) + 1), hg, label=f"Gradiente descendente ({kg} it.)")
+plt.loglog(np.arange(1, len(hc) + 1), hc, label=f"Gradiente conjugado CGNR ({kc} it.)")
+plt.axhline(1e-8, color="gray", ls="--", lw=1)
+plt.xlabel("Iteracion interna"); plt.ylabel(r"$\|JH+F\|/\|F\|$")
+plt.grid(True, which="both", alpha=.3); plt.legend(fontsize=8)
+plt.tight_layout(); plt.savefig("fig3/gradientes.png", dpi=160); plt.close()
+
+# valores singulares
+plt.figure(figsize=(6, 3.4))
+plt.semilogy(sv, ".", ms=3)
+plt.xlabel("indice"); plt.ylabel(r"valor singular de $J$"); plt.grid(True, which="both", alpha=.3)
+plt.tight_layout(); plt.savefig("fig3/svd.png", dpi=160); plt.close()
+
+json.dump(dict(
+    errA=errA, errB=errB, dif_it=dif_it, dif_sol=float(dif_sol), resF=float(resF),
+    err_jac=float(err_jac), err_jac_rel=float(err_jac_rel), err_inv=float(err_inv), cond2=float(cond2),
+    cond_normal=float(cond_nor), nnz=int(nnz), nnz_inv=int(np.count_nonzero(np.abs(Jinv) > 1e-14)), asim=float(sim),
+    ev_min_sym=float(ev[0]), sv_min=float(sv[-1]), sv_max=float(sv[0]),
+    t_paso=dict(inv=t_inv_paso, solve=t_sol_paso, sparse=t_sp_paso),
+    t_newton=dict(inv=t_newt_inv, solve=t_newt_sol, sparse=t_newt_sp, FJ=t_FJ),
+    escala=esc,
+    real=dict(dim=int(Jr.shape[0]), nnz=int(Jr.nnz), t_paso=t_real, t_build=t_build, it=len(errR), eH=float(errR[-1][2])),
+    cd=dict(it=int(kcd), res=float(hcd[-1])),
+    gd=dict(it=int(kg), res=float(hg[-1]), t=tg, err=float(np.max(np.abs(Hg - Hex)))),
+    cgnr=dict(it=int(kc), res=float(hc[-1]), t=tc, err=float(np.max(np.abs(Hc - Hex)))),
+    inexacto=ine, cg_malla=cg_malla, R4=R4,
+    VXfinal=VX[-1].tolist(), maxvy=[float(np.abs(M).max()) for M in VY],
+), open("resultados3.json", "w"), indent=1)
+print("\nListo: fig3/, solucion_v3.csv, resultados3.json")
