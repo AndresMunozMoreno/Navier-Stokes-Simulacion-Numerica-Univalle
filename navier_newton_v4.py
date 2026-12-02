@@ -309,3 +309,77 @@ for (a, b_) in mallas:
     print(f"  {a}x{b_}: 2N = {J_.shape[0]}, iteraciones CGNR = {kk}, t = {dt:.3f} s")
 
 
+# =====================================================================
+#  5. Richardson, Jacobi, Gauss-Seidel y criterios de parada
+# =====================================================================
+from scipy.linalg import solve_triangular
+R4 = {}
+print("\n================ Metodos iterativos clasicos ================")
+
+# --- 5.1 radios espectrales de las matrices de iteracion (J en v^(0) y en la solucion) ---
+_, Jfin = m.F_J(vB); Jfin_d = Jfin.toarray()
+
+def radios(Jd_, omega=None):
+    d = np.diag(Jd_)
+    rho_J = np.max(np.abs(np.linalg.eigvals(np.eye(len(d)) - Jd_ / d[:, None])))
+    DL = np.tril(Jd_)
+    rho_GS = np.max(np.abs(np.linalg.eigvals(np.eye(len(d)) - np.linalg.solve(DL, Jd_))))
+    lam = np.linalg.eigvals(Jd_)
+    ws = np.linspace(1e-3, 2 * np.min(lam.real / np.abs(lam) ** 2), 4000)
+    rr = np.array([np.max(np.abs(1 - w * lam)) for w in ws])
+    w_opt = ws[np.argmin(rr)]
+    return rho_J, rho_GS, w_opt, rr.min(), np.max(np.abs(1 - omega * lam)) if omega else None, lam
+
+rJ0, rGS0, OMEGA, rR0, _, lam0 = radios(J0d)
+_, _, _, _, rR_fin, _ = radios(Jfin_d, OMEGA)
+rJf, rGSf, wf, rRf, _, _ = radios(Jfin_d)
+dd = np.abs(np.diag(J0d)); offs = np.abs(J0d).sum(1) - dd
+print(f"J(v0): rho_Jacobi = {rJ0:.5f}, rho_GS = {rGS0:.5f}, omega_opt Richardson = {OMEGA:.4f} (rho = {rR0:.5f}); Re(lambda)min = {lam0.real.min():.3f}")
+print(f"J(v*): rho_Jacobi = {rJf:.5f}, rho_GS = {rGSf:.5f}, rho(I-omega J) con omega de v0 = {rR_fin:.5f}")
+print(f"Dominancia diagonal: min |a_ii|/sum|a_ij| = {np.min(dd/np.where(offs==0,1e-300,offs)):.3f} (filas no triviales); filas con |a_ii| < suma: {int(np.sum((dd<offs-1e-12)))}")
+R4["radios"] = dict(rho_J0=float(rJ0), rho_GS0=float(rGS0), omega=float(OMEGA), rho_R0=float(rR0),
+                    rho_Jf=float(rJf), rho_GSf=float(rGSf), rho_Rf=float(rR_fin),
+                    relam_min=float(lam0.real.min()), relam_max=float(lam0.real.max()),
+                    filas_no_dom=int(np.sum(dd < offs - 1e-12)))
+
+# --- 5.2 resolutores y conteo de operaciones ---
+def preparar(J, metodo, omega=None):
+    """Devuelve (paso, flops_por_iteracion): H <- H + paso(r), con r = b - J H."""
+    mm_ = J.shape[0]
+    base = 2 * J.nnz + 2 * mm_ + mm_          # matvec + norma del residuo + H + paso
+    if metodo == "richardson":
+        return (lambda r: omega * r), base + mm_
+    if metodo == "jacobi":
+        d = J.diagonal()
+        return (lambda r: r / d), base + mm_
+    if metodo == "gs":
+        DL = np.tril(J.toarray()); nDL = int(np.count_nonzero(DL))
+        return (lambda r: solve_triangular(DL, r, lower=True, check_finite=False)), base + 2 * nDL
+    raise ValueError(metodo)
+
+def iterativo(J, b, metodo, tol=1e-8, maxit=200000, crit="res", omega=None, H0=None):
+    """Resuelve J H = b partiendo de H0 (por defecto el mismo valor inicial H = 0 en cada paso de Newton).
+    crit = 'res': ||b - J H|| / ||b|| < tol ;  crit = 'dif': ||H_{k+1} - H_k||_inf < tol."""
+    paso, fl = preparar(J, metodo, omega)
+    H = np.zeros_like(b) if H0 is None else H0.copy(); nb = np.linalg.norm(b); hist = []
+    for k in range(maxit):
+        r = b - J @ H; rel = np.linalg.norm(r) / nb; hist.append(rel)
+        if crit == "res" and rel < tol: return H, k, hist, fl
+        dH = paso(r)
+        H = H + dH
+        if crit == "dif" and np.max(np.abs(dH)) < tol: return H, k + 1, hist, fl
+    return H, maxit, hist, fl
+
+print("\n--- Primer sistema lineal J H = -F (612x612), residuo relativo < 1e-8 ---")
+R4["lineal"] = {}; H_hist = {}
+for nom, met, om in (("Richardson", "richardson", OMEGA), ("Jacobi", "jacobi", None), ("Gauss-Seidel", "gs", None)):
+    t = time.perf_counter(); Hh, kk, hh, fl = iterativo(J0, b0, met, omega=om); dt = time.perf_counter() - t
+    R4["lineal"][nom] = dict(it=int(kk), t=dt, err=float(np.max(np.abs(Hh - Hex))), flops_it=int(fl), flops=int(kk * fl))
+    H_hist[nom] = hh
+    print(f"{nom:13s}: {kk:6d} it., t = {dt:.3f} s, err vs LU = {np.max(np.abs(Hh-Hex)):.2e}, flops/it = {fl}, flops totales = {kk*fl:.3e}")
+m_ = N2
+R4["lineal"]["GD"] = dict(it=int(kg), t=tg, err=float(np.max(np.abs(Hg - Hex))))
+R4["lineal"]["CGNR"] = dict(it=int(kc), t=tc, err=float(np.max(np.abs(Hc - Hex))))
+R4["flops_directos"] = dict(inversa=int(2 * m_ ** 3 + 2 * m_ ** 2), lu=int(2 * m_ ** 3 // 3 + 2 * m_ ** 2))
+print(f"Directos (denso, por paso): inversa = {2*m_**3+2*m_**2:.3e} flops, LU = {2*m_**3//3+2*m_**2:.3e} flops")
+
