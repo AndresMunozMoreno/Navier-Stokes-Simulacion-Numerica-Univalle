@@ -222,3 +222,90 @@ print(f"max|v_inv - v_solve| = {dif_sol:.2e} | residuo final ||F||inf = {resF:.2
 # diferencia paso a paso
 dif_it = [float(np.max(np.abs(histA[k] - histB[k]))) for k in range(len(histB))]
 
+# =====================================================================
+#  3. Costo computacional
+# =====================================================================
+Jd, Fv = J0d, F0
+t_inv_paso = tiempo(lambda: -np.linalg.inv(Jd) @ Fv, rep=15)
+t_sol_paso = tiempo(lambda: np.linalg.solve(Jd, -Fv), rep=15)
+t_sp_paso = tiempo(lambda: spla.spsolve(J0.tocsc(), -Fv), rep=15)
+t_newt_inv = tiempo(lambda: newton(m, lambda J, F: paso_inversa(J.toarray(), F), guardar=False), rep=5)
+t_newt_sol = tiempo(lambda: newton(m, lambda J, F: paso_solve(J.toarray(), F), guardar=False), rep=5)
+t_newt_sp = tiempo(lambda: newton(m, lambda J, F: spla.spsolve(J.tocsc(), -F), guardar=False), rep=5)
+t_FJ = tiempo(lambda: m.F_J(v0vec), rep=5)
+print(f"\nPaso lineal (612x612): inv = {t_inv_paso*1e3:.2f} ms | solve = {t_sol_paso*1e3:.2f} ms | spsolve = {t_sp_paso*1e3:.2f} ms")
+print(f"Newton completo: inv = {t_newt_inv*1e3:.1f} ms | solve = {t_newt_sol*1e3:.1f} ms | spsolve = {t_newt_sp*1e3:.1f} ms | (evaluar F,J = {t_FJ*1e3:.1f} ms)")
+
+# escalamiento con el tamano de la malla
+mallas = [(50, 5), (100, 10), (150, 15), (200, 20)]
+esc = []
+print("\n Malla      2N    t_inv[s]  t_solve[s]  t_sparse[s]  inv/solve   mem_densa[MB]  dif_solucion")
+for (a, b) in mallas:
+    mm = Modelo(a, b); v_ = mm.v_inicial(); F_, J_ = mm.F_J(v_); Jd_ = J_.toarray(); k2 = Jd_.shape[0]
+    rep = 3 if k2 < 5000 else 1
+    ti = tiempo(lambda: -np.linalg.inv(Jd_) @ F_, rep=rep)
+    ts = tiempo(lambda: np.linalg.solve(Jd_, -F_), rep=rep)
+    tp = tiempo(lambda: spla.spsolve(J_.tocsc(), -F_), rep=rep)
+    d = float(np.max(np.abs(-np.linalg.inv(Jd_) @ F_ - np.linalg.solve(Jd_, -F_))))
+    esc.append(dict(Nx=a, Ny=b, dim=k2, t_inv=ti, t_solve=ts, t_sparse=tp, mem_MB=k2 * k2 * 8 / 1e6, dif=d))
+    print(f" {a:3d}x{b:<3d} {k2:7d}  {ti:9.4f}  {ts:9.4f}  {tp:10.5f}  {ti/ts:8.1f}   {k2*k2*8/1e6:10.1f}   {d:.1e}")
+
+# malla real 400x40: solo es posible con matriz dispersa
+mr = Modelo(400, 40); vr = mr.v_inicial()
+t0 = time.perf_counter(); Fr, Jr = mr.F_J(vr); t_build = time.perf_counter() - t0
+t0 = time.perf_counter(); Hr = spla.spsolve(Jr.tocsc(), -Fr); t_real = time.perf_counter() - t0
+print(f"\nMalla real 400x40: 2N = {Jr.shape[0]}, nnz = {Jr.nnz}, memoria CSR = {(Jr.data.nbytes + Jr.indices.nbytes + Jr.indptr.nbytes)/1e6:.1f} MB, "
+      f"densa = {Jr.shape[0]**2*8/1e9:.2f} GB | spsolve de un paso: {t_real:.3f} s (ensamblado {t_build:.1f} s)")
+vr_fin, _, errR, _ = newton(mr, lambda J, F: spla.spsolve(J.tocsc(), -F), guardar=False)
+print(f"Newton (sparse) malla real: {len(errR)} iteraciones, ||H||inf final = {errR[-1][2]:.2e}")
+
+# =====================================================================
+#  4. Gradiente descendente y gradiente conjugado
+# =====================================================================
+b0 = -F0
+print("\n--- Resolver J H = -F en la iteracion 1 con metodos de gradiente ---")
+Hex = np.linalg.solve(J0d, b0)
+res_g = {}
+t = time.perf_counter(); Hcd, kcd, hcd = cg_directo(J0, b0, maxit=2000); tcd = time.perf_counter() - t
+print(f"CG clasico sobre J: parada en k = {kcd}, residuo relativo = {hcd[-1]:.2e} (J no es simetrica)")
+t = time.perf_counter(); Hg, kg, hg = gradiente_descendente(J0, b0, maxit=20000); tg = time.perf_counter() - t
+print(f"Gradiente descendente (ec. normales): {kg} iteraciones, residuo rel. = {hg[-1]:.2e}, t = {tg:.3f} s, err vs exacto = {np.max(np.abs(Hg-Hex)):.2e}")
+t = time.perf_counter(); Hc, kc, hc = gradiente_conjugado_cgnr(J0, b0); tc = time.perf_counter() - t
+print(f"Gradiente conjugado CGNR: {kc} iteraciones, residuo rel. = {hc[-1]:.2e}, t = {tc:.3f} s, err vs exacto = {np.max(np.abs(Hc-Hex)):.2e}")
+cond_nor = np.linalg.cond(J0d.T @ J0d)
+print(f"cond_2(J) = {cond2:.2e}, cond_2(J^T J) = {cond_nor:.2e}")
+sv = np.linalg.svd(J0d, compute_uv=False)
+
+# Newton inexacto: el paso lineal se calcula con CGNR / GD a tolerancia relativa tol_in
+def paso_cgnr(tol_in):
+    def f(J, F):
+        H, k, _ = gradiente_conjugado_cgnr(J, -F, tol=tol_in)
+        return H, k
+    return f
+def paso_gd(tol_in):
+    def f(J, F):
+        H, k, _ = gradiente_descendente(J, -F, tol=tol_in, maxit=20000)
+        return H, k
+    return f
+
+ine = {}
+for nombre, fab, tol_in in (("CGNR", paso_cgnr, 1e-6), ("CGNR", paso_cgnr, 1e-10), ("GD", paso_gd, 1e-6)):
+    t = time.perf_counter()
+    vv, _, ee, ex = newton(m, fab(tol_in), guardar=False)
+    dt = time.perf_counter() - t
+    tot = int(sum(ex))
+    ine[f"{nombre}_{tol_in:g}"] = dict(newton_it=len(ee), inner=[int(x) for x in ex], inner_total=tot, tiempo=dt,
+                                       dif=float(np.max(np.abs(vv - vB))), eH=float(ee[-1][2]))
+    print(f"Newton + {nombre} (tol interna {tol_in:g}): {len(ee)} it. externas, it. internas = {ex}, total = {tot}, "
+          f"t = {dt:.2f} s, max|v-v_LU| = {np.max(np.abs(vv-vB)):.2e}")
+
+# CGNR en la malla grande: iteraciones internas crecen con el tamano
+print("\nCGNR (tol 1e-8) en el primer paso lineal segun la malla:")
+cg_malla = []
+for (a, b_) in mallas:
+    mm = Modelo(a, b_); v_ = mm.v_inicial(); F_, J_ = mm.F_J(v_)
+    t = time.perf_counter(); _, kk, _ = gradiente_conjugado_cgnr(J_, -F_, maxit=50000); dt = time.perf_counter() - t
+    cg_malla.append(dict(Nx=a, Ny=b_, dim=J_.shape[0], it=kk, t=dt))
+    print(f"  {a}x{b_}: 2N = {J_.shape[0]}, iteraciones CGNR = {kk}, t = {dt:.3f} s")
+
+
