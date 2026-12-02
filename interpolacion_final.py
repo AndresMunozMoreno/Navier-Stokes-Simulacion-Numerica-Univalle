@@ -86,3 +86,27 @@ def leer_solucion(ruta):
     return K, vx, vy
 
 
+def spline_natural_2d(Z, xnodos, ynodos, xdest, ydest):
+    """Spline cubico natural tensorial: Z[i, j] en (xnodos[i], ynodos[j]) -> malla destino."""
+    A = CubicSpline(xnodos, Z, axis=0, bc_type="natural")(xdest)      # pasada en x
+    return CubicSpline(ynodos, A, axis=1, bc_type="natural")(ydest)   # pasada en y
+
+
+def imponer_fronteras(Z, entrada):
+    """Impone en la malla original los valores de frontera exactos.
+    entrada = v0 para vx (columna de entrada), 0 para vy; paredes = 0; esquinas de entrada = 0."""
+    Z = Z.copy()
+    Z[0, :] = entrada
+    Z[0, 0] = Z[0, -1] = 0.0
+    Z[:, 0] = 0.0; Z[:, -1] = 0.0
+    return Z
+
+
+def reconstruir_campo(Zc, entrada, acotar):
+    """Devuelve (spline_crudo, campo_final). campo_final = spline + limitador + fronteras."""
+    xc, yc, xf, yf = mallas()
+    crudo = spline_natural_2d(Zc, xc, yc, xf, yf)
+    final = np.clip(crudo, Zc.min(), Zc.max()) if acotar else crudo.copy()
+    return crudo, imponer_fronteras(final, entrada)
+
+
