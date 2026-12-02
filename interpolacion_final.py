@@ -110,3 +110,98 @@ def reconstruir_campo(Zc, entrada, acotar):
     return crudo, imponer_fronteras(final, entrada)
 
 
+def verificar(nombre, Zc, crudo, final):
+    """Propiedades del spline y del post-proceso. Devuelve un diccionario."""
+    xc, yc, xf, yf = mallas()
+    ix = np.rint(xc / (L / NX_F)).astype(int); iy = np.rint(yc / (H / NY_F)).astype(int)
+    err_nodos = float(np.max(np.abs(final[np.ix_(ix, iy)] - Zc)))
+    s2x = float(np.max(np.abs(CubicSpline(xc, Zc, axis=0, bc_type="natural")(xc[[0, -1]], 2))))
+    s2y = float(np.max(np.abs(CubicSpline(yc, Zc, axis=1, bc_type="natural")(yc[[0, -1]], 2))))
+    exceso = np.maximum(crudo - Zc.max(), Zc.min() - crudo)
+    fuera = int(np.sum(exceso > 1e-12))
+    i, j = np.unravel_index(np.argmax(exceso), exceso.shape)
+    res = dict(err_nodos=err_nodos, S2_x=s2x, S2_y=s2y, nodos_fuera=fuera, total=int(crudo.size),
+               exceso_max=float(exceso.max()), exceso_x=float(xf[i]), exceso_y=float(yf[j]),
+               rango_gruesa=[float(Zc.min()), float(Zc.max())],
+               rango_fina=[float(final.min()), float(final.max())])
+    print(f"[{nombre}] |S(nodo) - dato|max = {err_nodos:.2e} | |S''| en extremos: x {s2x:.1e}, y {s2y:.1e}")
+    print(f"[{nombre}] spline crudo fuera del rango de los datos: {fuera} de {crudo.size} nodos, "
+          f"exceso max = {exceso.max():.3e} en (x = {xf[i]:.0f}, y = {yf[j]:.1f})")
+    return res
+
+
+# ---------------------------------------------------------------------------------------
+# Mapas de calor
+# ---------------------------------------------------------------------------------------
+def _formato_ejes(ax, xmax, ultimo, ymax=None, etq_x="$x$", etq_y="$y$"):
+    ymax = H if ymax is None else ymax
+    ax.set_xlim(0, xmax); ax.set_ylim(0, ymax); ax.set_aspect("equal")
+    paso_x = 50 if xmax >= 300 else 10 if xmax >= 80 else 5 if xmax >= 30 else 1
+    paso_y = 10 if ymax >= 20 else 1
+    ax.xaxis.set_major_locator(MultipleLocator(paso_x)); ax.yaxis.set_major_locator(MultipleLocator(paso_y))
+    ax.set_ylabel(etq_y)
+    if ultimo:
+        ax.set_xlabel(etq_x)
+    else:
+        ax.tick_params(labelbottom=False)
+
+
+def mapa_dos_mallas(Zc, Zf, etiqueta, cmap, vmin, vmax, archivo, xmax=L, niveles=None,
+                    nodos=False, nota=None, titulo=None):
+    """Panel superior: malla reducida (celdas en bloques, 'nearest'). Panel inferior: malla
+    original reconstruida (suave). Misma escala de color y relacion de aspecto real (x:y)."""
+    xc, yc, xf, yf = mallas()
+    alto_fig = 3.1 if xmax > 200 else 5.7      # dominio completo (10:1) o zona ampliada (2.5:1)
+    fig, axs = plt.subplots(2, 1, figsize=(9.2, alto_fig), constrained_layout=True)
+    paneles = [(axs[0], xc, yc, Zc, "nearest",
+                "(a) Malla reducida $50\\times5$ (51$\\times$6 nodos): solución de Newton–Raphson"),
+               (axs[1], xf, yf, Zf, "gouraud",
+                "(b) Malla original $400\\times40$ (401$\\times$41 nodos): spline cúbico natural 2D")]
+    for k, (ax, xs, ys, Z, sh, tit) in enumerate(paneles):
+        pm = ax.pcolormesh(xs, ys, Z.T, shading=sh, cmap=cmap, vmin=vmin, vmax=vmax, rasterized=True)
+        if niveles is not None and k == 1:
+            cs = ax.contour(xf, yf, Z.T, levels=niveles, colors="white", linewidths=0.55, alpha=0.9)
+            ax.clabel(cs, fmt="%.1f", fontsize=6, inline=True, inline_spacing=2)
+        if nodos and k == 1:
+            XC, YC = np.meshgrid(xc, yc, indexing="ij")
+            ax.scatter(XC, YC, s=7, c="white", edgecolors="black", linewidths=0.4, zorder=3)
+        ax.set_title(tit, loc="left")
+        _formato_ejes(ax, xmax, ultimo=(k == 1), etq_x="$x$ (índice de nodo de la malla original)",
+                      etq_y="$y$ (nodo)")
+    cb = fig.colorbar(pm, ax=axs, location="right", shrink=0.92, pad=0.015, aspect=22)
+    cb.set_label(etiqueta); cb.ax.tick_params(labelsize=8)
+    if nota:
+        axs[1].text(0.5, 0.5, nota, transform=axs[1].transAxes, ha="center", va="center", fontsize=9,
+                    bbox=dict(boxstyle="round,pad=0.35", fc="white", ec="0.4", alpha=0.95))
+    if titulo:
+        fig.suptitle(titulo, fontsize=11)
+    fig.savefig(os.path.join(SALIDA, archivo), bbox_inches="tight")
+    plt.close(fig)
+
+
+def figura_perfiles(vx_c, vx_f, archivo):
+    """(a) Decaimiento longitudinal en la fila j = 2 de la reducida (escala log).
+    (b) Perfiles transversales de vx en los nodos reducidos i = 1, 2, 3, 5."""
+    xc, yc, xf, yf = mallas()
+    j_c = 2; j_f = 8 * j_c
+    fig, axs = plt.subplots(1, 2, figsize=(9.2, 3.3), constrained_layout=True)
+    ax = axs[0]
+    ax.semilogy(xf, np.maximum(vx_f[:, j_f], 1e-12), color="tab:blue", lw=1.5, label="spline natural (malla original)")
+    ax.semilogy(xc, np.maximum(vx_c[:, j_c], 1e-12), "o", ms=3.5, color="black", label="nodos de la malla reducida")
+    ax.set_xlim(0, 200); ax.set_ylim(1e-6, 2)
+    ax.set_xlabel("$x$ (índice de nodo)"); ax.set_ylabel(f"$v_x(x,\\,y={int(yf[j_f])})$")
+    ax.set_title(f"(a) Decaimiento longitudinal en $y={int(yf[j_f])}$", loc="left")
+    ax.grid(alpha=0.3, which="major"); ax.legend(loc="upper right")
+    ax = axs[1]
+    colores = plt.cm.viridis(np.linspace(0.05, 0.85, 4))
+    for col, i_c in zip(colores, (1, 2, 3, 5)):
+        i_f = 8 * i_c
+        ax.plot(vx_f[i_f, :], yf, color=col, lw=1.5, label=f"$x={int(xc[i_c])}$")
+        ax.plot(vx_c[i_c, :], yc, "o", ms=3.5, color=col, mec="black", mew=0.4)
+    ax.set_xlabel("$v_x$"); ax.set_ylabel("$y$ (nodo)"); ax.set_ylim(0, H)
+    ax.set_title("(b) Perfiles transversales (puntos: nodos reducidos)", loc="left")
+    ax.grid(alpha=0.3); ax.legend(loc="upper right")
+    fig.savefig(os.path.join(SALIDA, archivo), bbox_inches="tight")
+    plt.close(fig)
+
+
