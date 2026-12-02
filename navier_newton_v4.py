@@ -383,3 +383,75 @@ R4["lineal"]["CGNR"] = dict(it=int(kc), t=tc, err=float(np.max(np.abs(Hc - Hex))
 R4["flops_directos"] = dict(inversa=int(2 * m_ ** 3 + 2 * m_ ** 2), lu=int(2 * m_ ** 3 // 3 + 2 * m_ ** 2))
 print(f"Directos (denso, por paso): inversa = {2*m_**3+2*m_**2:.3e} flops, LU = {2*m_**3//3+2*m_**2:.3e} flops")
 
+# --- 5.3 criterios de parada del sistema lineal interno: residuo vs diferencia entre iterados ---
+print("\n--- Criterio interno: residuo relativo < 1e-8  vs  ||H_{k+1}-H_k||_inf < 1e-8 ---")
+R4["crit_interno"] = {}
+for nom, met, om in (("Jacobi", "jacobi", None), ("Gauss-Seidel", "gs", None), ("Richardson", "richardson", OMEGA)):
+    out = {}
+    for crit in ("res", "dif"):
+        Hh, kk, _, _ = iterativo(J0, b0, met, crit=crit, omega=om)
+        out[crit] = dict(it=int(kk), err=float(np.max(np.abs(Hh - Hex))))
+    R4["crit_interno"][nom] = out
+    print(f"{nom:13s}: residuo -> {out['res']['it']} it., error {out['res']['err']:.1e} | diferencia -> {out['dif']['it']} it., error {out['dif']['err']:.1e}")
+
+# --- 5.4 Newton inexacto con Richardson / Jacobi / Gauss-Seidel (mismo H0 = 0 en cada iteracion de Newton) ---
+print("\n--- Newton con paso lineal iterativo (H inicial = 0 en cada iteracion de Newton) ---")
+R4["newton"] = {}
+def paso_clasico(met, tol_in, om=None):
+    def f(J, F):
+        H, k, _, fl = iterativo(J, -F, met, tol=tol_in, omega=om)
+        return H, (k, fl)
+    return f
+for nom, met, om in (("Richardson", "richardson", OMEGA), ("Jacobi", "jacobi", None), ("Gauss-Seidel", "gs", None)):
+    for tol_in in (1e-6, 1e-10):
+        t = time.perf_counter(); vv, _, ee, ex = newton(m, paso_clasico(met, tol_in, om), guardar=False); dt = time.perf_counter() - t
+        inner = [int(a) for a, _ in ex]; flt = int(sum(a * f for a, f in ex))
+        R4["newton"][f"{nom}_{tol_in:g}"] = dict(newton_it=len(ee), inner=inner, inner_total=sum(inner), flops=flt, t=dt,
+                                                dif=float(np.max(np.abs(vv - vB))))
+        print(f"{nom:13s} tol {tol_in:g}: {len(ee)} it. Newton, internas = {inner}, total = {sum(inner)}, flops = {flt:.3e}, "
+              f"t = {dt:.2f} s, max|v - v_LU| = {np.max(np.abs(vv - vB)):.1e}")
+R4["newton"]["flops_directos_5it"] = dict(inversa=int(5 * R4["flops_directos"]["inversa"]), lu=int(5 * R4["flops_directos"]["lu"]))
+
+# --- 5.5 criterios de parada EXTERNOS de Newton ---
+print("\n--- Criterios de parada de Newton (8 iteraciones; v* = v_8) ---")
+vv = m.v_inicial(); trayect = [vv.copy()]; Hs = []
+for k in range(8):
+    F_, J_ = m.F_J(vv); Hk = np.linalg.solve(J_.toarray(), -F_); vv = vv + Hk; trayect.append(vv.copy()); Hs.append(Hk)
+vstar = trayect[-1]
+filas = []
+for k in range(1, 7):
+    vk = trayect[k]
+    Fk = np.max(np.abs(m.F_J(vk)[0])); Hn = np.max(np.abs(Hs[k - 1]))
+    rel = np.linalg.norm(Hs[k - 1]) / np.linalg.norm(vk); err = np.max(np.abs(vk - vstar))
+    filas.append(dict(k=k, F=float(Fk), H=float(Hn), rel=float(rel), err=float(err)))
+    print(f" k = {k}: ||F(v_k)|| = {Fk:.2e} | ||H_k|| = {Hn:.2e} | ||H_k||/||v_k|| = {rel:.2e} | error real ||v_k - v*|| = {err:.2e}")
+R4["crit_externo"] = filas
+for nombre, clave in (("||H_k||inf < 1e-8", "H"), ("||F(v_k)||inf < 1e-8", "F"), ("||H_k||/||v_k|| < 1e-8", "rel")):
+    kp = next((f["k"] for f in filas if f[clave] < 1e-8), None)
+    print(f"  {nombre}: primera iteracion que lo cumple = {kp}")
+
+
+# --- 5.7 escalamiento de Jacobi y Gauss-Seidel con la malla (primer sistema lineal, residuo rel. < 1e-8) ---
+print("\n--- Escalamiento de las iteraciones internas con la malla ---")
+R4["escala_it"] = []
+for (a, b_) in mallas:
+    mm = Modelo(a, b_); v_ = mm.v_inicial(); F_, J_ = mm.F_J(v_)
+    fila = dict(Nx=a, Ny=b_, dim=int(J_.shape[0]))
+    _, kj, _, flj = iterativo(J_, -F_, "jacobi", maxit=100000)
+    fila.update(jacobi_it=int(kj), jacobi_flops=int(kj * flj))
+    if J_.shape[0] <= 5000:
+        _, kg_, _, flg = iterativo(J_, -F_, "gs", maxit=100000)
+        fila.update(gs_it=int(kg_), gs_flops=int(kg_ * flg))
+    R4["escala_it"].append(fila)
+    print(f"  {a}x{b_}: 2N = {fila['dim']}, Jacobi = {kj} it., GS = {fila.get('gs_it', 'n/d')} it., CGNR = "
+          f"{[c for c in cg_malla if c['Nx'] == a][0]['it']} it.")
+
+# --- 5.6 figura: convergencia de todos los resolutores del primer sistema lineal ---
+plt.figure(figsize=(6.4, 4))
+for nom, hh in H_hist.items(): plt.loglog(np.arange(1, len(hh) + 1), hh, label=f"{nom} ({len(hh)-1} it.)")
+plt.loglog(np.arange(1, len(hg) + 1), hg, "--", label=f"Grad. descendente ({kg} it.)")
+plt.loglog(np.arange(1, len(hc) + 1), hc, "--", label=f"Grad. conjugado CGNR ({kc} it.)")
+plt.axhline(1e-8, color="gray", ls=":", lw=1)
+plt.xlabel("Iteracion interna"); plt.ylabel(r"$\|JH+F\|/\|F\|$"); plt.grid(True, which="both", alpha=.3); plt.legend(fontsize=7)
+plt.tight_layout(); plt.savefig("fig3/iterativos.png", dpi=160); plt.close()
+
