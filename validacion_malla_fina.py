@@ -231,3 +231,50 @@ def main():
                         "$x$ (índice de nodo de la malla original)", "$y$ (nodo)")
     fig_error_vs_x(xf, EA, 200, "error_vs_x_original.png", "$x$ (índice de nodo)")
 
+    # 5. (B) prueba de consistencia: 400x40 con h = 1/8 sobre el dominio fisico [0,50]x[0,5]
+    mf = Modelo(itp.NX_F, itp.NY_F, H_FINA)
+    vf, err_f, t_f = newton_mediana(mf, 3)
+    VXd = vf[:mf.n].reshape(mf.nx, mf.ny)
+    print(f"[consistencia 400x40, h = 1/8] Newton: {len(err_f)} it., {t_f:.3f} s | ||H||inf final = {err_f[-1][2]:.1e}")
+    umbB = (0.5, 1.0, 2.0, 5.0)
+    xcB, ycB, xfB, yfB = itp.mallas(50.0, 5.0)
+    res["B_etapas"] = {"spline_crudo": metricas(vx_raw, VXd, xfB, umbB), "con_limitador": metricas(vx_lim, VXd, xfB, umbB),
+                       "final": metricas(vx_fin, VXd, xfB, umbB)}
+    for nom, d in res["B_etapas"].items():
+        print(f"[B error vx] {nom:14s}: max = {d['max']:.3e} | media = {d['media']:.3e} | L2 rel = {d['L2rel']:.3e}")
+    for xm in umbB:
+        d = res["B_etapas"]["final"]
+        print(f"[B error vx] final, x >= {xm:3.1f}: max = {d[f'max_x>={xm:g}']:.3e} | media = {d[f'media_x>={xm:g}']:.3e}")
+    EB = np.abs(vx_fin - VXd)
+    i, j = np.unravel_index(np.argmax(EB), EB.shape)
+    res["B_argmax"] = dict(x=float(xfB[i]), y=float(yfB[j]), interp=float(vx_fin[i, j]), directo=float(VXd[i, j]))
+    res["B_nodos_comunes"] = float(np.abs(VXd[::8, ::8] - vxc).max())
+    print(f"[B nodos comunes     ] max|vx_fina - vx_reducida| = {res['B_nodos_comunes']:.3e}")
+    fig_validacion_zoom((xcB, ycB, xfB, yfB), vxc, vx_fin, VXd, "consistencia_h18_zoom.png", 12.0, 5.0,
+                        "(a) Malla reducida $50\\times5$ (Newton–Raphson, $h=1$)",
+                        "(c) Solución directa $400\\times40$ (Newton–Raphson, $h=1/8$)",
+                        "$x$ (dominio físico de la malla reducida)", "$y$")
+
+    # 6. Reduccion con h = 8 (reduccion fiel del problema original): esquema centrado inestable
+    m8 = Modelo(itp.NX_C, itp.NY_C, 8.0)
+    _, err8, _ = newton(m8)
+    res["h8"] = dict(iteraciones=len(err8), convergio=bool(err8[-1][2] < TOL), H_final=err8[-1][2], Re_h=8.0)
+    print(f"[reducida con h = 8   ] Re_h = 8: Newton {len(err8)} it., converge = {res['h8']['convergio']} (||H||inf final = {err8[-1][2]:.1e})")
+
+    # 7. Costo
+    res["costo"] = dict(
+        gruesa=dict(dim=2 * mg.n, nnz=int(Jg.nnz), it=len(err_g), t_newton=t_g),
+        original=dict(dim=2 * mo.n, nnz=int(Jo.nnz), it=len(err_o), t_newton=t_o,
+                      mem_densa_GB=(2 * mo.n) ** 2 * 8 / 1e9,
+                      mem_CSR_MB=(Jo.data.nbytes + Jo.indices.nbytes + Jo.indptr.nbytes) / 1e6),
+        t_interp=t_i, razon_dim=(2 * mo.n) / (2 * mg.n), razon_t=t_o / (t_g + t_i))
+    c = res["costo"]
+    print(f"[costo] dim 2N: {c['gruesa']['dim']} -> {c['original']['dim']} (x{c['razon_dim']:.0f}) | Newton: {t_g:.3f} s -> {t_o:.2f} s "
+          f"(x{c['razon_t']:.0f} incluyendo la interpolacion) | interpolacion {t_i*1e3:.2f} ms")
+    res["newton_gruesa"] = err_g; res["newton_original"] = err_o; res["newton_fina_h18"] = err_f
+    json.dump(res, open(os.path.join(itp.AQUI, "resultados_validacion.json"), "w"), indent=1)
+    print(f"\nListo: {itp.SALIDA}/ y resultados_validacion.json")
+
+
+if __name__ == "__main__":
+    main()
