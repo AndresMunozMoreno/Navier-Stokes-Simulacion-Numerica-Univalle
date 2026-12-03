@@ -89,3 +89,72 @@ class Modelo:
         return F, sp.coo_matrix((D, (R, C)), shape=(2 * n, 2 * n)).tocsc()
 
 
+def newton(m):
+    """Devuelve (v, errores[(k, ||F(v_{k-1})||inf, ||H_k||inf)], segundos)."""
+    t0 = time.perf_counter()
+    v = m.v_inicial(); errores = []
+    for k in range(1, MAX_IT + 1):
+        F, J = m.F_J(v)
+        Hk = spla.spsolve(J, -F)
+        v = v + Hk
+        errores.append((k, float(np.max(np.abs(F))), float(np.max(np.abs(Hk)))))
+        if errores[-1][2] < TOL:
+            break
+    return v, errores, time.perf_counter() - t0
+
+
+def newton_mediana(m, corridas):
+    """Newton completo repetido; devuelve (v, errores, mediana_de_tiempos) como en el avance 3."""
+    tiempos = []
+    for _ in range(corridas):
+        v, errores, t = newton(m)
+        tiempos.append(t)
+    return v, errores, float(np.median(tiempos))
+
+
+# ---------------------------------------------------------------------------------------
+# Figuras
+# ---------------------------------------------------------------------------------------
+def fig_newton(errores, archivo):
+    k = [e[0] for e in errores]
+    fig, ax = plt.subplots(figsize=(5.6, 3.3), constrained_layout=True)
+    ax.semilogy(k, [e[1] for e in errores], "o-", label=r"$\|F(v^{(k-1)})\|_\infty$")
+    ax.semilogy(k, [e[2] for e in errores], "s-", label=r"$\|H^{(k)}\|_\infty$")
+    ax.axhline(TOL, color="gray", ls="--", lw=1, label="tolerancia $10^{-8}$")
+    ax.set_xlabel("Iteración $k$ de Newton–Raphson"); ax.set_ylabel("Error (norma infinito)")
+    ax.set_xticks(k); ax.grid(alpha=0.3, which="major"); ax.legend()
+    fig.savefig(os.path.join(itp.SALIDA, archivo), bbox_inches="tight"); plt.close(fig)
+
+
+def fig_validacion_zoom(coords, Vc, Vi, Vd, archivo, xmax, ymax, t_c, t_d, etq_x, etq_y):
+    """Zona de entrada: (a) reducida, (b) reconstruida, (c) solucion directa, (d) error absoluto."""
+    xc, yc, xf, yf = coords
+    E = np.abs(Vi - Vd)
+    fig, axs = plt.subplots(4, 1, figsize=(7.4, 10.2), constrained_layout=True)
+    datos = [(axs[0], xc, yc, Vc, "nearest", t_c),
+             (axs[1], xf, yf, Vi, "gouraud", "(b) Reconstrucción $400\\times40$: spline cúbico natural 2D"),
+             (axs[2], xf, yf, Vd, "gouraud", t_d)]
+    for k, (ax, xs, ys, Z, sh, tit) in enumerate(datos):
+        pm = ax.pcolormesh(xs, ys, Z.T, shading=sh, cmap="inferno", vmin=0, vmax=V0, rasterized=True)
+        if k > 0:
+            ax.contour(xf, yf, Z.T, levels=[0.1, 0.3, 0.5, 0.7, 0.9], colors="white", linewidths=0.5, alpha=0.9)
+        ax.set_title(tit, loc="left"); itp._formato_ejes(ax, xmax, ultimo=False, ymax=ymax, etq_y=etq_y)
+    cb = fig.colorbar(pm, ax=axs[:3], location="right", shrink=0.9, pad=0.02, aspect=28); cb.set_label("$v_x$")
+    pe = axs[3].pcolormesh(xf, yf, E.T, shading="gouraud", cmap="magma", rasterized=True)
+    axs[3].set_title("(d) Error absoluto $|v_x^{\\mathrm{interp}} - v_x^{\\mathrm{directo}}|$", loc="left")
+    itp._formato_ejes(axs[3], xmax, ultimo=True, ymax=ymax, etq_x=etq_x, etq_y=etq_y)
+    cbe = fig.colorbar(pe, ax=axs[3], location="right", shrink=0.9, pad=0.02, aspect=10); cbe.set_label("error")
+    fig.savefig(os.path.join(itp.SALIDA, archivo), bbox_inches="tight"); plt.close(fig)
+
+
+def fig_error_vs_x(xf, E, xlim, archivo, etq_x):
+    fig, ax = plt.subplots(figsize=(6.6, 3.4), constrained_layout=True)
+    ax.semilogy(xf, np.maximum(E.max(axis=1), 1e-12), label="máximo sobre $y$")
+    ax.semilogy(xf, np.maximum(E.mean(axis=1), 1e-12), label="media sobre $y$")
+    ax.set_xlim(0, xlim); ax.set_ylim(1e-6, 1.5)
+    ax.set_xlabel(etq_x); ax.set_ylabel("Error absoluto de $v_x$")
+    ax.set_title("Error de la reconstrucción por columna de la malla original", loc="left")
+    ax.grid(alpha=0.3, which="major"); ax.legend()
+    fig.savefig(os.path.join(itp.SALIDA, archivo), bbox_inches="tight"); plt.close(fig)
+
+
