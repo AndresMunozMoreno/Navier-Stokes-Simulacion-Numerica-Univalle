@@ -205,3 +205,46 @@ def figura_perfiles(vx_c, vx_f, archivo):
     plt.close(fig)
 
 
+def exportar_csv(ruta, vx_f, vy_f):
+    xc, yc, xf, yf = mallas()
+    with open(ruta, "w", newline="") as f:
+        w = csv.writer(f); w.writerow(["i", "j", "vx", "vy"])
+        for i in range(vx_f.shape[0]):
+            for j in range(vx_f.shape[1]):
+                w.writerow([i, j, f"{vx_f[i, j]:.10e}", f"{vy_f[i, j]:.10e}"])
+
+
+# ---------------------------------------------------------------------------------------
+def main():
+    ruta = sys.argv[1] if len(sys.argv) > 1 else os.path.join(AQUI, "solucion_v3.csv")
+    os.makedirs(SALIDA, exist_ok=True)
+    estilo_figuras()
+    K, vx_c, vy_c = leer_solucion(ruta)
+    xc, yc, xf, yf = mallas()
+    print(f"Iteracion final de Newton: k = {K} | malla reducida {len(xc)}x{len(yc)} -> malla original {len(xf)}x{len(yf)}\n")
+
+    vx_raw, vx_f = reconstruir_campo(vx_c, V0, acotar=True)
+    vy_raw, vy_f = reconstruir_campo(vy_c, 0.0, acotar=False)
+    res = {"k_newton": K, "vx": verificar("vx", vx_c, vx_raw, vx_f), "vy": verificar("vy", vy_c, vy_raw, vy_f)}
+    res["max_abs_vy_gruesa"] = float(np.abs(vy_c).max()); res["max_abs_vy_fina"] = float(np.abs(vy_f).max())
+    print(f"max|vy| reducida = {res['max_abs_vy_gruesa']:.2e} | original reconstruida = {res['max_abs_vy_fina']:.2e} (cero por simetria)")
+
+    niv = [0.1, 0.3, 0.5, 0.7, 0.9]
+    mapa_dos_mallas(vx_c, vx_f, "$v_x$", "inferno", 0.0, V0, "mapa_vx_gruesa_vs_fina.png", niveles=niv,
+                    titulo="Campo de velocidad horizontal $v_x$: malla reducida $50\\times5$ y reconstrucción en la malla original $400\\times40$")
+    mapa_dos_mallas(vx_c, vx_f, "$v_x$", "inferno", 0.0, V0, "mapa_vx_zoom_entrada.png", xmax=X_ZOOM,
+                    niveles=niv, nodos=True,
+                    titulo=f"Campo $v_x$: zona de entrada $0\\leq x\\leq {X_ZOOM:.0f}$ (puntos: nodos de la malla reducida)")
+    lim = 0.012   # escala de vy en la iteracion inicial de Newton (|vy| <= 0.012)
+    mapa_dos_mallas(vy_c, vy_f, "$v_y$", "coolwarm", -lim, lim, "mapa_vy_gruesa_vs_fina.png",
+                    nota=f"$v_y\\approx 0$ (máx $|v_y| = {sci(res['max_abs_vy_fina'])}$), por la simetría del dominio",
+                    titulo="Campo de velocidad vertical $v_y$ (escala fija $\\pm0{,}012$, la de la iteración inicial)")
+    figura_perfiles(vx_c, vx_f, "perfiles_vx.png")
+
+    exportar_csv(os.path.join(AQUI, "interpolado_400x40.csv"), vx_f, vy_f)
+    json.dump(res, open(os.path.join(AQUI, "resultados_interpolacion.json"), "w"), indent=1)
+    print(f"\nListo: {SALIDA}/ (PNG a {DPI} dpi), interpolado_400x40.csv, resultados_interpolacion.json")
+
+
+if __name__ == "__main__":
+    main()
